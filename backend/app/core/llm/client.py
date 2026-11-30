@@ -200,13 +200,7 @@ class LocalLLMClient:
                 f"{schema_text}\n"
                 "Return only the JSON object, with no surrounding text."
             )
-            response = self._api_client.chat.completions.create(
-                model=self.model_name,
-                messages=messages,
-                temperature=0,
-                max_tokens=self.num_predict,
-                response_format={"type": "json_object"},
-            )
+            response = self._create_remote_completion(messages)
             content = response.choices[0].message.content
             if not content:
                 raise RuntimeError(
@@ -221,6 +215,52 @@ class LocalLLMClient:
                 )
 
         return self._validate_output(content, output_schema)
+
+    def _create_remote_completion(self, messages):
+        """Call hosted providers and recover from provider-reported token-budget limits.
+
+        OpenRouter can reject a request when max_tokens is larger than the
+        account's currently affordable output budget, even when the prompt
+        itself is valid. Retry only that specific condition with a safe margin;
+        never retry authentication, rate-limit, or unrelated provider errors.
+        """
+        requested_tokens = max(256, int(self.num_predict))
+        attempts = 0
+
+        while True:
+            try:
+                return self._api_client.chat.completions.create(
+                    model=self.model_name,
+                    messages=messages,
+                    temperature=0,
+                    max_tokens=requested_tokens,
+                    response_format={"type": "json_object"},
+                )
+            except Exception as exc:
+                message = str(exc)
+                affordable = re.search(
+                    r"can only afford\\s+(\\d+)",
+                    message,
+                    flags=re.IGNORECASE,
+                )
+                is_budget_error = (
+                    affordable is not None
+                    and (
+                        "more credits" in message.casefold()
+                        or "max_tokens" in message.casefold()
+                    )
+                )
+                if not is_budget_error or attempts >= 2:
+                    raise
+
+                available_tokens = int(affordable.group(1))
+                # Leave room for provider-side accounting differences.
+                reduced_limit = min(requested_tokens - 1, available_tokens - 128)
+                if reduced_limit < 256:
+                    raise
+
+                requested_tokens = reduced_limit
+                attempts += 1
 
     @staticmethod
     def _validate_output(content: str, output_schema: Type[T]) -> T:
