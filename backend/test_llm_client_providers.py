@@ -126,6 +126,46 @@ class LLMProviderClientTests(unittest.TestCase):
             "Specra",
         )
 
+    def test_openrouter_retries_within_affordable_output_budget(self):
+        error = Exception(
+            "Error code: 402 - This request requires more credits, or fewer "
+            "max_tokens. You requested up to 3000 tokens, but can only "
+            "afford 2709."
+        )
+        with patch.dict(
+            os.environ,
+            {
+                "LLM_PROVIDER": "openrouter",
+                "OPENROUTER_API_KEY": "test-key-not-real",
+                "LLM_API_KEY": "",
+                "LLM_BASE_URL": "",
+            },
+            clear=False,
+        ), patch("app.core.llm.client.OpenAI") as openai_factory:
+            create = (
+                openai_factory.return_value
+                .chat.completions.create
+            )
+            create.side_effect = [
+                error,
+                fake_response('{"message":"recovered"}'),
+            ]
+            client = LocalLLMClient(
+                model_name="openai/test-model",
+                num_predict=3000,
+                debug=False,
+            )
+            result = client.generate_structured(
+                "Return a short answer.",
+                "Say recovered.",
+                TinyOutput,
+            )
+
+        self.assertEqual(result.message, "recovered")
+        self.assertEqual(create.call_count, 2)
+        self.assertEqual(create.call_args_list[0].kwargs["max_tokens"], 3000)
+        self.assertEqual(create.call_args_list[1].kwargs["max_tokens"], 2581)
+
     def test_hosted_provider_requires_key(self):
         with patch.dict(
             os.environ,
