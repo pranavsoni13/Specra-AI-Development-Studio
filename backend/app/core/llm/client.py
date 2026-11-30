@@ -239,7 +239,7 @@ class LocalLLMClient:
             except Exception as exc:
                 message = str(exc)
                 affordable = re.search(
-                    r"can only afford\\s+(\\d+)",
+                    r"can only afford\s+(\d+)",
                     message,
                     flags=re.IGNORECASE,
                 )
